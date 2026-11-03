@@ -50,6 +50,32 @@ chmod 755 "$tmp_file" || fail 1 'the download could not be made executable.' "Ch
 mv -f "$tmp_file" "$bin_dir/fiszu-connect" || fail 1 'fiszu-connect could not be saved.' "Check that you can write to $bin_dir, then run: $installer_command"
 tmp_file=''
 
+login_shell() {
+    local sh="${CCP_LOGIN_SHELL:-}" user
+    user=$(id -un 2>/dev/null || true)
+    if [[ -z $sh ]] && command -v getent >/dev/null 2>&1; then
+        sh=$(getent passwd "$user" 2>/dev/null | cut -d: -f7 || true)
+    fi
+    if [[ -z $sh ]] && command -v dscl >/dev/null 2>&1; then
+        sh=$(dscl . -read "/Users/$user" UserShell 2>/dev/null | awk '{print $2}' || true)
+    fi
+    printf '%s' "${sh:-${SHELL:-}}"
+}
+
+# The login shell must SEE the bin folder; writing a file it never reads is not success.
+verify_login_shell_path() {
+    local shell_path=$1 shell_name=$2 out
+    # shellcheck disable=SC2016  # the probe is for the OTHER shell to expand
+    case "$shell_name" in
+        fish) out=$("$shell_path" -l -c 'echo $PATH' </dev/null 2>/dev/null || true) ;;
+        bash) out=$("$shell_path" -i -c 'echo "$PATH"' </dev/null 2>/dev/null || true) ;;
+        zsh) out=$("$shell_path" -i -l -c 'echo "$PATH"' </dev/null 2>/dev/null || true) ;;
+        *) return 0 ;;
+    esac
+    grep -qxF "$bin_dir" <<<"$(tr -s ' :' '\n' <<<"$out")" ||
+        fail 1 "your login shell ($shell_name) does not see $bin_dir on its PATH." "Add $bin_dir to PATH in the file $shell_name reads, then run: $installer_command"
+}
+
 profile_dir="$HOME/.local/share/fiszu-connect/profiles"
 mkdir -p "$profile_dir"
 for profile_file in connector-managed-settings.json PINNED; do
@@ -63,26 +89,48 @@ done
     fail 1 'required connector controls could not be applied.' 'Provision the machine ingest-key file, then rerun the installer in a terminal for sudo approval.'
 
 printf '%s\n' '==> Step 3/5: making fiszu-connect available in your terminal ...'
-case ":${PATH:-}:" in
-    *":$bin_dir:"*) printf '%s\n' 'Your bin folder is already on PATH.' ;;
-    *)
-        case "${SHELL:-}" in
-            */bash) rc_file="$HOME/.bashrc" ;;
-            */zsh) rc_file="$HOME/.zshrc" ;;
-            *) rc_file="$HOME/.profile" ;;
-        esac
-        if [[ ! -f "$rc_file" ]] || ! {
-            grep -Fq '# added by install-fiszu-connect' "$rc_file" ||
-            grep -Eq "^[[:space:]]*(export[[:space:]]+)?PATH=.*(\\\$HOME|\\\$\\{HOME\\}|~)/\\.local/bin([:\"'[:space:]]|$)" "$rc_file" ||
-            has_absolute_path_line "$rc_file"
-        }; then
-            printf '\n%s\n' "export PATH=\"\$HOME/.local/bin:\$PATH\"  # added by install-fiszu-connect" >> "$rc_file" ||
-                fail 1 'your terminal settings could not be updated.' "Check that you can write to $rc_file, then run: $installer_command"
+login_shell_path=$(login_shell)
+login_shell_name=$(basename "${login_shell_path:-sh}")
+case "$login_shell_name" in
+    fish)
+        # fish reads none of .bashrc/.zshrc/.profile and does not speak POSIX `export`.
+        # conf.d/<name>.fish is ours alone, so it is compared whole and replaced if it differs.
+        fish_file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/fiszu-connect.fish"
+        # shellcheck disable=SC2016  # fish syntax, expanded by fish
+        fish_want='# added by install-fiszu-connect
+if not contains -- "$HOME/.local/bin" $PATH
+    set -gx PATH "$HOME/.local/bin" $PATH
+end'
+        if [[ ! -f $fish_file ]] || [[ $(cat "$fish_file") != "$fish_want" ]]; then
+            { mkdir -p "$(dirname "$fish_file")" && printf '%s\n' "$fish_want" >"$fish_file"; } ||
+                fail 1 'your terminal settings could not be updated.' "Check that you can write to $fish_file, then run: $installer_command"
         fi
-        export PATH="$bin_dir:${PATH:-}"
-        printf 'Open a new terminal afterwards, or run: source "%s"\n' "$rc_file"
+        printf 'Open a new terminal afterwards, or run: source "%s"\n' "$fish_file"
+        ;;
+    *)
+        case ":${PATH:-}:" in
+            *":$bin_dir:"*) printf '%s\n' 'Your bin folder is already on PATH.' ;;
+            *)
+                case "$login_shell_name" in
+                    bash) rc_file="$HOME/.bashrc" ;;
+                    zsh) rc_file="$HOME/.zshrc" ;;
+                    *) rc_file="$HOME/.profile" ;;
+                esac
+                if [[ ! -f "$rc_file" ]] || ! {
+                    grep -Fq '# added by install-fiszu-connect' "$rc_file" ||
+                    grep -Eq "^[[:space:]]*(export[[:space:]]+)?PATH=.*(\\\$HOME|\\\$\\{HOME\\}|~)/\\.local/bin([:\"'[:space:]]|$)" "$rc_file" ||
+                    has_absolute_path_line "$rc_file"
+                }; then
+                    printf '\n%s\n' "export PATH=\"\$HOME/.local/bin:\$PATH\"  # added by install-fiszu-connect" >> "$rc_file" ||
+                        fail 1 'your terminal settings could not be updated.' "Check that you can write to $rc_file, then run: $installer_command"
+                fi
+                printf 'Open a new terminal afterwards, or run: source "%s"\n' "$rc_file"
+                ;;
+        esac
         ;;
 esac
+export PATH="$bin_dir:${PATH:-}"
+if [[ -x $login_shell_path ]]; then verify_login_shell_path "$login_shell_path" "$login_shell_name"; fi
 
 has_tty=false
 if [[ -r /dev/tty ]] && (exec </dev/tty >/dev/tty) 2>/dev/null; then has_tty=true; fi

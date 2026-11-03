@@ -28,7 +28,7 @@ $Interactive = -not $env:CCP_NONINTERACTIVE
 $DojoWsl = 'https://dojo.fiszu.com/systems/claude-code-setup/windows-wsl/'
 function Show-WslNote {
     Write-Host ''
-    Write-Host '  CCP on Windows runs inside WSL (Ubuntu). We recommend WSL strongly - native Windows is not supported.' -ForegroundColor Cyan
+    Write-Host '  CCP on Windows requires WSL2 Ubuntu. Native Windows is not supported.' -ForegroundColor Cyan
     Write-Host '  This script installs WSL and Ubuntu for you, then finishes the setup inside it.' -ForegroundColor Cyan
     Write-Host "  Step-by-step Windows + WSL guide: $DojoWsl" -ForegroundColor Cyan
     Write-Host ''

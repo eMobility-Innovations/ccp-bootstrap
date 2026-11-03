@@ -30,7 +30,7 @@ sys.modules["kc_device_login"] = kcd
 # >>> company_token — INLINED by bin/bundle-stdlib-cli.py
 company_token = _types.ModuleType("company_token")
 company_token.__file__ = __file__
-exec(compile('"""Company CLI authentication: the fiszu-connect session, never a device flow.\n\nJWT payload audience checks route tokens; services still verify signature and expiry.\n"""\nimport base64\nimport fcntl\nimport json\nimport os\nfrom pathlib import Path\n\nkcd = __import__("kc_device_login")\n\nLoginRequired = kcd.LoginRequired\nLOGIN_HINT = \'fiszu-connect login\'\nREGISTRY = Path(__file__).resolve().parents[1] / \'policy/company-services.json\'\n\n\ndef services():\n    return json.loads(\'{\\n  "grafana": {\\n    "name": "grafana", "tool": "bin/grafana-api",\\n    "url": "https://grafana.fiszu.com", "audience": "grafana-prod",\\n    "probe": {"method": "GET", "path": "/api/user"}, "auth_header": "X-JWT-Assertion"\\n  },\\n  "connectors": {\\n    "name": "connectors", "tool": "bin/fiszu-connect",\\n    "url": "https://claude.fiszu.com", "audience": "ai-connector-gateway",\\n    "probe": {"method": "POST", "path": "/connectors/mcp", "body": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "fiszu-connect-status", "version": "1"}}}},\\n    "auth_header": "Authorization"\\n  },\\n  "claude-mem": {\\n    "name": "claude-mem", "tool": "bin/claude-mem-access-converge.py",\\n    "url": "https://ct159-claude-mem-backend.vpn.fiszu.com:37880", "audience": "claude-mem-issuer",\\n    "probe": {"method": "GET", "path": "/v1/whoami"}, "auth_header": "Authorization"\\n  }\\n}\\n\')\n\n\ndef credentials_path():\n    directory = os.environ.get(\'FISZU_CONNECT_CONFIG_DIR\', str(Path.home() / \'.config/fiszu-connect\'))\n    return Path(directory) / \'credentials.json\'\n\n\ndef _kc(endpoint, fields):\n    realm = os.environ.get(\'FISZU_CONNECT_KC_REALM_URL\', \'https://auth.fiszu.com/realms/fiszu\')\n    client = os.environ.get(\'FISZU_CONNECT_CLIENT_ID\', \'ai-connectors-cli\')\n    send = lambda *args: kcd.http(*args, \'fiszu-connect/1 (+claude-code-policy)\', timeout=7)\n    return kcd.kc_post(send, realm, client, endpoint, fields)\n\n\ndef _refresh(path, kc):\n    data = kcd.read_credentials(path, LOGIN_HINT)\n    access = kcd.valid_access(data)\n    if access:\n        return access\n    try:\n        refreshed = kcd.refresh(kc, data, LOGIN_HINT)\n    except LoginRequired:\n        path.unlink(missing_ok=True)\n        raise\n    data = kcd.credentials_from(refreshed, data)\n    kcd.save_private(path, data)\n    return data[\'access_token\']\n\n\ndef session(kc=None):\n    """Read/refresh under the same lock as fiszu-connect, including rotating refresh tokens."""\n    path = credentials_path()\n    try:\n        access = kcd.valid_access(kcd.read_credentials(path, LOGIN_HINT))\n        if access:\n            return access\n        with open(path.parent / \'.lock\', \'a\') as handle:\n            fcntl.flock(handle, fcntl.LOCK_EX)\n            try:\n                return _refresh(path, kc or _kc)\n            finally:\n                fcntl.flock(handle, fcntl.LOCK_UN)\n    except (LoginRequired, KeyError, TypeError, OSError, json.JSONDecodeError):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\') from None\n\n\ndef token(service, kc=None):\n    entry = services()[service]\n    access = session(kc) if kc else session()\n    try:\n        payload = access.split(\'.\')[1]\n        claims = json.loads(base64.urlsafe_b64decode(payload + \'=\' * (-len(payload) % 4)))\n        audience = claims.get(\'aud\')\n    except (IndexError, ValueError, TypeError, AttributeError):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\') from None\n    if audience != entry[\'audience\'] and not (isinstance(audience, list) and entry[\'audience\'] in audience):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\')\n    return access\n\n\ndef probe(service, send=None):\n    entry = services()[service]\n    access = token(service)\n    value = \'Bearer \' + access if entry[\'auth_header\'] == \'Authorization\' else access\n    headers = {entry[\'auth_header\']: value, \'Accept\': \'application/json, text/event-stream\'}\n    definition = entry[\'probe\']\n    body = json.dumps(definition[\'body\']).encode() if \'body\' in definition else None\n    if body:\n        headers[\'Content-Type\'] = \'application/json\'\n    url = entry[\'url\'].rstrip(\'/\') + definition[\'path\']\n    if service == \'connectors\':\n        url = os.environ.get(\'FISZU_CONNECT_URL\', url)\n    sender = send or (lambda *a: kcd.http(*a, \'fiszu-connect/1 (+claude-code-policy)\', timeout=7))\n    status, response = sender(definition[\'method\'], url, headers, body)\n    if not 200 <= status < 300:\n        return False\n    try:\n        text = response.decode(\'utf-8\')\n        if text.startswith((\'event:\', \'data:\')):\n            text = next(line[5:].strip() for line in text.splitlines() if line.startswith(\'data:\'))\n        data = json.loads(text)\n        if service == \'connectors\':\n            return isinstance(data, dict) and data.get(\'id\') == 1 and isinstance(data.get(\'result\'), dict) and \'error\' not in data\n        return isinstance(data, dict) and bool(data.get(\'login\'))\n    except (ValueError, UnicodeError, StopIteration):\n        return False\n', "company_token.py", "exec"), company_token.__dict__)
+exec(compile('"""Company CLI authentication: the fiszu-connect session, never a device flow.\n\nJWT payload audience checks route tokens; services still verify signature and expiry.\n"""\nimport base64\nimport fcntl\nimport json\nimport os\nfrom pathlib import Path\n\nkcd = __import__("kc_device_login")\n\nLoginRequired = kcd.LoginRequired\nLOGIN_HINT = \'fiszu-connect login\'\nREGISTRY = Path(__file__).resolve().parents[1] / \'policy/company-services.json\'\n\n\ndef services():\n    return json.loads(\'{\\n  "grafana": {\\n    "name": "grafana", "tool": "bin/grafana-api",\\n    "url": "https://grafana.fiszu.com", "audience": "grafana-prod",\\n    "probe": {"method": "GET", "path": "/api/user"}, "auth_header": "X-JWT-Assertion"\\n  },\\n  "connectors": {\\n    "name": "connectors", "tool": "bin/fiszu-connect",\\n    "url": "https://claude.fiszu.com", "audience": "ai-connector-gateway",\\n    "probe": {"method": "POST", "path": "/connectors/mcp", "body": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "fiszu-connect-status", "version": "1"}}}},\\n    "auth_header": "Authorization"\\n  },\\n  "claude-mem": {\\n    "name": "claude-mem", "tool": "bin/claude-mem-access-converge.py", "vpn_only": true,\\n    "url": "https://ct159-claude-mem-backend.vpn.fiszu.com:37880", "audience": "claude-mem-issuer",\\n    "probe": {"method": "GET", "path": "/v1/whoami"}, "auth_header": "Authorization"\\n  }\\n}\\n\')\n\n\ndef credentials_path():\n    directory = os.environ.get(\'FISZU_CONNECT_CONFIG_DIR\', str(Path.home() / \'.config/fiszu-connect\'))\n    return Path(directory) / \'credentials.json\'\n\n\ndef _kc(endpoint, fields):\n    realm = os.environ.get(\'FISZU_CONNECT_KC_REALM_URL\', \'https://auth.fiszu.com/realms/fiszu\')\n    client = os.environ.get(\'FISZU_CONNECT_CLIENT_ID\', \'ai-connectors-cli\')\n    send = lambda *args: kcd.http(*args, \'fiszu-connect/1 (+claude-code-policy)\', timeout=7)\n    return kcd.kc_post(send, realm, client, endpoint, fields)\n\n\ndef _refresh(path, kc):\n    data = kcd.read_credentials(path, LOGIN_HINT)\n    access = kcd.valid_access(data)\n    if access:\n        return access\n    try:\n        refreshed = kcd.refresh(kc, data, LOGIN_HINT)\n    except LoginRequired:\n        path.unlink(missing_ok=True)\n        raise\n    data = kcd.credentials_from(refreshed, data)\n    kcd.save_private(path, data)\n    return data[\'access_token\']\n\n\ndef session(kc=None):\n    """Read/refresh under the same lock as fiszu-connect, including rotating refresh tokens."""\n    path = credentials_path()\n    try:\n        access = kcd.valid_access(kcd.read_credentials(path, LOGIN_HINT))\n        if access:\n            return access\n        with open(path.parent / \'.lock\', \'a\') as handle:\n            fcntl.flock(handle, fcntl.LOCK_EX)\n            try:\n                return _refresh(path, kc or _kc)\n            finally:\n                fcntl.flock(handle, fcntl.LOCK_UN)\n    except (LoginRequired, KeyError, TypeError, OSError, json.JSONDecodeError):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\') from None\n\n\ndef token(service, kc=None):\n    entry = services()[service]\n    access = session(kc) if kc else session()\n    try:\n        payload = access.split(\'.\')[1]\n        claims = json.loads(base64.urlsafe_b64decode(payload + \'=\' * (-len(payload) % 4)))\n        audience = claims.get(\'aud\')\n    except (IndexError, ValueError, TypeError, AttributeError):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\') from None\n    if audience != entry[\'audience\'] and not (isinstance(audience, list) and entry[\'audience\'] in audience):\n        raise LoginRequired(\'your company sign-in has expired or is missing — to fix it, run: fiszu-connect login\')\n    return access\n\n\ndef probe(service, send=None):\n    entry = services()[service]\n    access = token(service)\n    value = \'Bearer \' + access if entry[\'auth_header\'] == \'Authorization\' else access\n    headers = {entry[\'auth_header\']: value, \'Accept\': \'application/json, text/event-stream\'}\n    definition = entry[\'probe\']\n    body = json.dumps(definition[\'body\']).encode() if \'body\' in definition else None\n    if body:\n        headers[\'Content-Type\'] = \'application/json\'\n    url = entry[\'url\'].rstrip(\'/\') + definition[\'path\']\n    if service == \'connectors\':\n        url = os.environ.get(\'FISZU_CONNECT_URL\', url)\n    sender = send or (lambda *a: kcd.http(*a, \'fiszu-connect/1 (+claude-code-policy)\', timeout=7))\n    status, response = sender(definition[\'method\'], url, headers, body)\n    if not 200 <= status < 300:\n        return False\n    try:\n        text = response.decode(\'utf-8\')\n        if text.startswith((\'event:\', \'data:\')):\n            text = next(line[5:].strip() for line in text.splitlines() if line.startswith(\'data:\'))\n        data = json.loads(text)\n        if service == \'connectors\':\n            return isinstance(data, dict) and data.get(\'id\') == 1 and isinstance(data.get(\'result\'), dict) and \'error\' not in data\n        return isinstance(data, dict) and bool(data.get(\'login\'))\n    except (ValueError, UnicodeError, StopIteration):\n        return False\n', "company_token.py", "exec"), company_token.__dict__)
 sys.modules["company_token"] = company_token
 # <<< company_token
 
@@ -117,16 +117,53 @@ def _person_present():
     return True
 
 
+def _on_wsl():
+    try:
+        return 'microsoft' in Path('/proc/sys/kernel/osrelease').read_text().lower()
+    except OSError:
+        return False
+
+
+def _open_on_windows(uri):
+    """WSL has no Linux browser: Python's `webbrowser` falls to `gio open`, which prints
+    `Operation not supported` and still returns True (measured 2026-10-20, PCKJK-W). Hand the
+    page to Windows instead; with interop switched off (a deliberate wsl.conf choice) nothing
+    can, and the printed link is the path."""
+    cmd = shutil.which('cmd.exe') or '/mnt/c/Windows/System32/cmd.exe'
+    for argv in (['wslview', uri], [cmd, '/c', 'start', '', uri.replace('&', '^&')]):
+        try:
+            if subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10, check=False).returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def _open_page(uri):
+    if not _on_wsl():
+        webbrowser.open(uri)
+    elif not _open_on_windows(uri):
+        print('fiszu-connect: no way to open a Windows browser from this WSL — '
+              'open the link above in your browser', file=sys.stderr, flush=True)
+
+
 def cmd_login(args):
     if not getattr(args, 'force', False) and not _person_present():
         raise LoginRequired('no person at a terminal to approve the sign-in — run `' + LOGIN_HINT +
                             '` yourself (or `fiszu-connect login --force` to print the code anyway)')
 
+    # A person at the keyboard gets the page opened (measured 2026-10-14, fiszu-linux-22:
+    # printing the link alone left a staff member hunting for it). `=1` opens it for a
+    # converge with no terminal; `=0` turns it off.
+    switch = os.environ.get('FISZU_CONNECT_OPEN_BROWSER')
+    want_browser = switch == '1' or (switch != '0' and _person_present())
+
     def announce(uri, code):
         print('fiszu-connect: approve this sign-in in your browser: ' + uri + ' (code ' + code + ')',
               file=sys.stderr, flush=True)
-        if os.environ.get('FISZU_CONNECT_OPEN_BROWSER') == '1' and uri.startswith('https://'):
-            webbrowser.open(uri)
+        if want_browser and uri.startswith('https://'):
+            _open_page(uri)
     access = _store(kcd.device_flow(_kc, announce))
     print('fiszu-connect: signed in as ' + str(_claims(access).get('preferred_username', '?')))
     return 0
@@ -143,6 +180,7 @@ def cmd_status(_args):
         print('fiszu-connect: not signed in — to fix it, run: fiszu-connect login')
         result = EXIT_LOGIN
     for name, entry in company_token.services().items():
+        informational = entry.get('vpn_only') and not _ccp_managed()
         try:
             ok = company_token.probe(name, _http)
             message = ': OK' if ok else ': NOT OK — this service is not answering right now. Nothing for you to do; try again later.'
@@ -152,8 +190,10 @@ def cmd_status(_args):
         except (OSError, ValueError):
             ok = False
             message = ': NOT OK — this service is not answering right now. Nothing for you to do; try again later.'
+        if not ok and informational:
+            message = ': only on the company VPN — not reachable from this network, which is expected off the VPN. Nothing for you to do.'
         print(name + message)
-        if not ok:
+        if not ok and not informational:
             result = EXIT_LOGIN
     return result
 
@@ -185,14 +225,25 @@ def _profiles():
     local = Path(__file__).resolve().parent / 'profiles'
     if local.is_dir():
         return local
+    source = Path(__file__).resolve().parent.parent / 'policy/profiles'
+    if source.is_dir():  # CCP checkout: the profile's own source, which carries no pin file
+        return source
     return Path.home() / '.local/share/fiszu-connect/profiles'
 
 
 def _profile():
     import hashlib
     raw = (_profiles() / 'connector-managed-settings.json').read_bytes()
-    pin = json.loads((_profiles() / 'PINNED').read_text())
     profile = json.loads(raw)
+    pin_file = _profiles() / 'PINNED'
+    if not pin_file.exists() and _profiles().parts[-2:] == ('policy', 'profiles'):
+        # CCP checkout: the profile IS the source, so it pins itself; Codex requirements
+        # come from the sibling declaration of the same lock.
+        import tomllib
+        codex = tomllib.loads((_profiles().parent / 'codex-managed-config.toml').read_text())
+        return profile, {'profile_version': profile['profile_version'],
+                         'sha256': hashlib.sha256(raw).hexdigest(), 'codex_requirements': codex}
+    pin = json.loads(pin_file.read_text())
     if (profile['profile_version'] != pin['profile_version'] or
             hashlib.sha256(raw).hexdigest() != pin['sha256']):
         raise ValueError('connector profile differs from PINNED')
@@ -320,7 +371,10 @@ def _drift(current, expected, prefix=''):
     result = []
     for key, value in expected.items():
         name = prefix + key
-        if isinstance(value, dict):
+        if key == 'allowed_permission_profiles':
+            if current.get(key) != value:
+                result.append(name)
+        elif isinstance(value, dict):
             result.extend(_drift(current.get(key), value, name + '.'))
         elif current.get(key) != value:
             result.append(name)
@@ -329,7 +383,12 @@ def _drift(current, expected, prefix=''):
 
 def _toml_merge(text, expected):
     import re
+
     import tomllib
+
+    def toml_key(key):
+        return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else json.dumps(key)
+
     current = tomllib.loads(text)
     if not _drift(current, expected):
         return text
@@ -338,17 +397,17 @@ def _toml_merge(text, expected):
             (k, v) for k, v in expected.items() if isinstance(v, dict)]:
         lines = text.splitlines(keepends=True)
         starts = [i for i, line in enumerate(lines) if line.strip().startswith('[')]
-        start = 0 if not section else next((i + 1 for i in starts if lines[i].strip() == '[' + section + ']'), None)
+        start = 0 if not section else next((i + 1 for i in starts if lines[i].strip() == '[' + toml_key(section) + ']'), None)
         if start is None:
-            lines.extend(['\n[' + section + ']\n'])
+            lines.extend(['\n[' + toml_key(section) + ']\n'])
             start = len(lines)
         end = next((i for i in starts if i >= start), len(lines))
-        block = ''.join(lines[start:end])
+        block = '' if section == 'allowed_permission_profiles' else ''.join(lines[start:end])
         for key, value in values.items():
-            assignment = key + ' = ' + json.dumps(value) + '\n'
-            pattern = r'(?m)^\s*' + re.escape(key) + r'\s*=.*(?:\n|$)'
+            assignment = toml_key(key) + ' = ' + json.dumps(value) + '\n'
+            pattern = r'(?m)^\s*' + re.escape(toml_key(key)) + r'\s*=.*(?:\n|$)'
             if re.search(pattern, block):
-                block = re.sub(pattern, lambda _: assignment, block)
+                block = re.sub(pattern, lambda _, assignment=assignment: assignment, block)
             else:
                 block = assignment + block
         text = ''.join(lines[:start]) + block + ''.join(lines[end:])
@@ -412,7 +471,19 @@ def _codex_target():
     return Path(os.environ.get('FISZU_CONNECT_CODEX_REQUIREMENTS', '/etc/codex/requirements.toml'))
 
 
+def _ccp_managed():
+    """Full CCP owns managed settings where installed; the connector profile must not overwrite it."""
+    guard = Path.home() / '.claude/policy-runtime/bin/claude-policy-guard.py'
+    return Path(os.environ.get('FISZU_CONNECT_CCP_GUARD', str(guard))).is_file()
+
+
+CCP_MANAGED = 'fiszu-connect: full CCP manages this machine\'s controls — connector profile not applied'
+
+
 def cmd_apply_controls(_args):
+    if _ccp_managed():
+        print(CCP_MANAGED)
+        return 0
     expected, pin, version = _expected_controls()
     if shutil.which('codex'):
         import tomllib  # Codex TOML merging requires Python 3.11+.
@@ -447,6 +518,9 @@ def _controls_drift(print_status=False):
 
 
 def cmd_controls_status(_args):
+    if _ccp_managed():
+        print(CCP_MANAGED)
+        return 0
     return 1 if _controls_drift(print_status=True) else 0
 
 
