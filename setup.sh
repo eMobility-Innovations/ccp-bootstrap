@@ -13,11 +13,12 @@
 #   CCP_SOURCE_DIR    use this local checkout instead of cloning (development only)
 #   CCP_POLICY_DIR    where the policy repo lives (default ~/Projects/claude-code-policy)
 #   CCP_NONINTERACTIVE=1  never prompt; report what needs a person instead
+#   CCP_WORKSPACE=1   skip system provisioning and use provisioner-configured Git credentials
 set -uo pipefail
 
 # THE WHOLE SCRIPT IS ONE FUNCTION, CALLED ON THE LAST LINE. Under `curl … | bash`, bash
 # reads the script from the pipe AS IT RUNS; the `exec </dev/tty` below then made it read
-# the REST OF THE SCRIPT from the keyboard — the run sat silent forever (korsarz2k23,
+# the REST OF THE SCRIPT from the keyboard — the run sat silent forever (a staff laptop,
 # 2026-09-24). A function body is read in full before anything in it executes.
 main() {
 
@@ -30,10 +31,26 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*"; exit 1; }
 
 is_wsl() { grep -qi microsoft /proc/version 2>/dev/null; }
 
+workspace_preseeded() {
+  local source="${BASH_SOURCE[0]:-}" checkout
+  local checkouts=("${CCP_SOURCE_DIR:-}")
+  [ -z "$source" ] || checkouts+=("$(dirname "$source")/..")
+  checkouts+=("$POLICY_DIR" "$HOME/.claude/policy-runtime")
+  for checkout in "${checkouts[@]}"; do
+    [ -n "$checkout" ] && [ -f "$checkout/bin/claude-policy-bootstrap.sh" ] || continue
+    bash "$checkout/bin/claude-policy-bootstrap.sh" --workspace-status >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+if [ "${CCP_WORKSPACE:-}" = 1 ] || workspace_preseeded; then
+  export CCP_WORKSPACE=1 CCP_NONINTERACTIVE=1 GIT_TERMINAL_PROMPT=0
+fi
+
 # `curl | bash` gives the script's stdin to the pipe; reattach the terminal so the
 # logins below can talk to the person. Reattach the terminal's REAL node, never the
 # /dev/tty alias: macOS kqueue refuses the alias, and `claude auth login` (Bun) died on it
-# with `EINVAL: invalid argument, kqueue` (roua-macbook, 2026-09-24). /dev/tty only when
+# with `EINVAL: invalid argument, kqueue` (a staff Mac, 2026-09-24). /dev/tty only when
 # no real node can be named.
 real_tty() {
   local t; t=$(ps -o tty= -p $$ 2>/dev/null | tr -d ' ')
@@ -41,7 +58,10 @@ real_tty() {
 }
 if [ ! -t 0 ] && [ -z "${CCP_NONINTERACTIVE:-}" ] && [ -r /dev/tty ]; then exec <"$(real_tty)"; fi
 
-cat <<'BANNER'
+if [ "${CCP_WORKSPACE:-}" = 1 ]; then
+  say "CCP workspace setup — user phase"
+else
+  cat <<'BANNER'
 
   CCP setup — one command, nothing else to run.
   It installs what is missing (git, curl, python3, Node, Claude Code ...), then walks you
@@ -50,12 +70,15 @@ cat <<'BANNER'
   Step-by-step guide with screenshots: https://dojo.fiszu.com/systems/claude-code-setup/
 
 BANNER
+fi
 
 [ "$(id -u)" -ne 0 ] || die "run this as your normal user, not root — it asks for privilege itself, once"
 
 # ── one elevation, held for the whole run ─────────────────────────────────────────────
 SUDO=""
-if [ "$(uname -s)" = Linux ]; then
+if [ "${CCP_WORKSPACE:-}" = 1 ]; then
+  warn "no sudo — root pre-seed is the provisioner's; system packages skipped"
+elif [ "$(uname -s)" = Linux ]; then
   if sudo -n true 2>/dev/null; then SUDO="sudo -n"
   elif [ -n "${CCP_NONINTERACTIVE:-}" ]; then die "needs sudo and there is nobody to ask (CCP_NONINTERACTIVE)"
   else
@@ -69,7 +92,7 @@ fi
 export CCP_SUDO="$SUDO"
 
 # On WSL, "open a browser" means the Windows desktop browser.
-if is_wsl && [ -z "${BROWSER:-}" ]; then
+if [ "${CCP_WORKSPACE:-}" != 1 ] && is_wsl && [ -z "${BROWSER:-}" ]; then
   opener=/usr/local/bin/ccp-open-url
   if [ ! -x "$opener" ]; then
     printf '#!/bin/sh\n# Opens a URL in the Windows browser (installed by CCP setup).\nexplorer.exe "$1" >/dev/null 2>&1 || cmd.exe /c start "" "$1" >/dev/null 2>&1\nexit 0\n' \
@@ -129,8 +152,8 @@ install_base_darwin() {
 }
 
 case "$(uname -s)" in
-  Linux)  install_base_linux ;;
-  Darwin) install_base_darwin ;;
+  Linux)  [ "${CCP_WORKSPACE:-}" = 1 ] || install_base_linux ;;
+  Darwin) [ "${CCP_WORKSPACE:-}" = 1 ] || install_base_darwin ;;
   *) die "unsupported OS $(uname -s) — on Windows use setup.ps1" ;;
 esac
 
@@ -139,21 +162,23 @@ esac
 # the installer pulls next still need a GitHub credential. Skipping the whole block for a
 # source dir left the release test's CCP_GH_TOKEN unused, so every private-dep row stayed ❌
 # (release-e2e 802ebe16, winccptestserver, 2026-09-25).
-if ! gh auth status -h github.com >/dev/null 2>&1; then
-  if [ -n "${CCP_GH_TOKEN:-}" ]; then
-    printf '%s' "$CCP_GH_TOKEN" | gh auth login -h github.com --git-protocol https --with-token \
-      || die "the GitHub token was refused"
-  elif [ -n "${CCP_SOURCE_DIR:-}" ]; then
-    warn "not signed in to GitHub — the private repos will be reported, not pulled"
-  elif [ -n "${CCP_NONINTERACTIVE:-}" ]; then
-    die "not signed in to GitHub and nobody to ask (set CCP_GH_TOKEN)"
-  else
-    say "Sign in to GitHub — a browser opens; paste the one-time code shown here."
-    gh auth login -h github.com --git-protocol https --web --skip-ssh-key \
-      || die "GitHub sign-in did not complete — re-run this command"
+if [ "${CCP_WORKSPACE:-}" != 1 ]; then
+  if ! gh auth status -h github.com >/dev/null 2>&1; then
+    if [ -n "${CCP_GH_TOKEN:-}" ]; then
+      printf '%s' "$CCP_GH_TOKEN" | gh auth login -h github.com --git-protocol https --with-token \
+        || die "the GitHub token was refused"
+    elif [ -n "${CCP_SOURCE_DIR:-}" ]; then
+      warn "not signed in to GitHub — the private repos will be reported, not pulled"
+    elif [ -n "${CCP_NONINTERACTIVE:-}" ]; then
+      die "not signed in to GitHub and nobody to ask (set CCP_GH_TOKEN)"
+    else
+      say "Sign in to GitHub — a browser opens; paste the one-time code shown here."
+      gh auth login -h github.com --git-protocol https --web --skip-ssh-key \
+        || die "GitHub sign-in did not complete — re-run this command"
+    fi
   fi
+  gh auth status -h github.com >/dev/null 2>&1 && { gh auth setup-git -h github.com >/dev/null 2>&1 || true; }
 fi
-gh auth status -h github.com >/dev/null 2>&1 && { gh auth setup-git -h github.com >/dev/null 2>&1 || true; }
 
 # ── the policy repo ───────────────────────────────────────────────────────────────────
 RUNTIME_DIR="$HOME/.claude/policy-runtime"
@@ -168,6 +193,93 @@ fleet_branch() {
   if [ "$probe" -eq 2 ]; then printf 'main\n'; else printf 'release\n'; fi
 }
 
+# An abandoned `.git/index.lock` (left by a git process that died) blocks `git pull --ff-only`
+# with "Another git process seems to be running" — and no probe sees it, so a checkout can sit
+# wedged behind the trunk for hours (CT3002, Nov 2026: a 0-byte lock, no git process alive, mtime
+# 14:27Z blocked every hourly apply). Before the pull, move the lock aside — renamed, never
+# deleted — when it is BOTH old and unheld. Same threshold as `STALE_INDEX_LOCK_S` in
+# `bin/repo-sync.py` (operator decision 2026-11-17: 30 min), same lsof gate, same fail-closed
+# on an unanswerable "who holds it".
+STALE_INDEX_LOCK_S=1800
+
+# quarantine_stale_index_lock <dir> — rename aside an `index.lock` that is older than
+# STALE_INDEX_LOCK_S AND held by no process per `lsof -t`; a younger or held lock, or a
+# missing/erroring lsof, is left untouched (exit 0, checkout falls through as today).
+quarantine_stale_index_lock() {
+  local d="$1" git_dir lock stamp age lsof_rc
+  git_dir="$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  lock="$git_dir/index.lock"
+  [ -e "$lock" ] || return 0
+  # GNU stat is `-c %Y`, BSD/macOS stat `-f %m` — the second runs only when the first failed.
+  stamp="$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null)"
+  [ -n "$stamp" ] || return 0
+  age=$(( $(date +%s) - stamp ))
+  [ "$age" -ge "$STALE_INDEX_LOCK_S" ] || return 0
+  command -v lsof >/dev/null || return 0      # no lsof ⇒ unanswerable ⇒ treat as held, do nothing
+  lsof_rc=0
+  lsof -t -- "$lock" >/dev/null 2>&1 || lsof_rc=$?
+  [ "$lsof_rc" -eq 1 ] || return 0            # 0 = something holds it; any error = treat as held
+  mv "$lock" "$lock.abandoned-$(date -u +%Y%m%dT%H%M%SZ)" || return 0
+  warn "moved an abandoned $lock aside — a dead git left it there" >&2
+  return 0
+}
+
+ZERO_BLOB=0000000000000000000000000000000000000000
+
+# The blob a tracked path holds in the worktree / index; ZERO_BLOB when absent.
+worktree_blob() { if [ -e "$1/$2" ] || [ -L "$1/$2" ]; then git -C "$1" hash-object -- "$2"; else echo "$ZERO_BLOB"; fi; }
+index_blob() { local b; b="$(git -C "$1" ls-files -s -- "$2" | awk 'NR==1 {print $2}')"; echo "${b:-$ZERO_BLOB}"; }
+
+# path_lags <dir> <path> — the worktree AND index content of <path> are each HEAD's or an
+# OLDER committed version of it (absence included): what an interrupted update leaves, and
+# what every autostash pull then re-applies. A genuine edit matches no committed blob.
+path_lags() {
+  local d="$1" path="$2" head_blob history blob
+  head_blob="$(git -C "$d" rev-parse -q --verify "HEAD:$path" 2>/dev/null || echo "$ZERO_BLOB")"
+  history="$(git -C "$d" log -n 200 --format= --raw --no-abbrev --no-renames HEAD -- "$path" \
+    | awk '{print $3; print $4}')"
+  for blob in "$(worktree_blob "$d" "$path")" "$(index_blob "$d" "$path")"; do
+    [ "$blob" = "$head_blob" ] && continue
+    grep -qxF -- "$blob" <<< "$history" || return 1
+  done
+}
+
+# park_failed_autostash <dir> — an autostash pull whose pop CONFLICTED leaves unmerged entries
+# and keeps git's own `autostash` stash; every later pull then refuses, so the clone never
+# reaches trunk again (CT3004, esc01 2026-12-01 15:16Z). That tree is HEAD plus the kept stash:
+# its diff is archived to a patch, never discarded, then it is reset to HEAD. Somebody's merge,
+# rebase or cherry-pick in progress, or unmerged paths with no autostash kept, are never touched.
+park_failed_autostash() {
+  local d="$1" git_dir archive top
+  [ -n "$(git -C "$d" ls-files -u 2>/dev/null)" ] || return 0
+  git_dir="$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null)" || return 0
+  for top in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    [ ! -e "$git_dir/$top" ] || return 0
+  done
+  top="$(git -C "$d" stash list -n 1 --format=%s 2>/dev/null)"
+  case "$top" in autostash|*": autostash") ;; *) return 0 ;; esac
+  archive="$HOME/.claude/logs/ccp-setup-parked-$(date -u +%Y%m%dT%H%M%SZ).patch"
+  mkdir -p "${archive%/*}" && git -C "$d" diff --binary HEAD > "$archive" 2>/dev/null && [ -s "$archive" ] || return 0
+  git -C "$d" reset -q --hard HEAD >/dev/null 2>&1 || return 0
+  warn "$d was left mid-way by a conflicted autostash pull — archived to $archive (git also kept its stash), reset to HEAD" >&2
+}
+
+# park_lagging_tree <dir> — a tree whose EVERY tracked change is older committed content is
+# not anybody's work: stash it (moved aside, never discarded) so the pull lands on trunk and
+# trunk code runs. CT3003/3004/3007 (esc01, 2026-12-01) ran an old bin/ccp-setup this way and
+# were hand-stashed twice that day. One genuine edit anywhere: the tree is left untouched.
+park_lagging_tree() {
+  local d="$1" path paths
+  paths="$( { git -C "$d" diff --name-only HEAD --; git -C "$d" diff --cached --name-only --; } 2>/dev/null | sort -u)"
+  [ -n "$paths" ] || return 0
+  while IFS= read -r path; do
+    path_lags "$d" "$path" || return 0
+  done <<< "$paths"
+  git -C "$d" stash push -q -m "ccp-setup: lagging tree (older committed blobs) moved aside, never discarded" \
+    >/dev/null 2>&1 || return 0
+  warn "$d held older committed copies of tracked files (an interrupted update) — moved to the stash, never discarded" >&2
+}
+
 # Which existing checkout to hand over to: the first of the person's clone and the runtime
 # clone (the one install.sh keeps on the fleet branch) that is on `main` or `release` and
 # fast-forwards. The runtime clone is fast-forwarded to the FLEET branch whatever its local
@@ -178,11 +290,18 @@ pick_policy_dir() {
   local d head want
   for d in "$POLICY_DIR" "$RUNTIME_DIR"; do
     [ -d "$d/.git" ] || continue
+    # The workspace runtime follows the guard and may currently be rolled back.
+    [ "${CCP_WORKSPACE:-}" != 1 ] || [ "$d" != "$RUNTIME_DIR" ] || continue
     head="$(git -C "$d" symbolic-ref --short -q HEAD)"
     want="$head"
     [ "$d" = "$RUNTIME_DIR" ] && want="$(cd "$d" && fleet_branch origin)"
+    quarantine_stale_index_lock "$d"
+    park_failed_autostash "$d"
+    park_lagging_tree "$d"
+    # The caller captures this function's stdout as the path: git's own stdout (an autostash
+    # pull prints `Created autostash: <sha>` there) goes to stderr, never into POLICY_DIR.
     if { [ "$head" != main ] && [ "$head" != release ]; } \
-       || ! git -C "$d" pull --ff-only -q origin "$want" 2>/dev/null; then
+       || ! git -C "$d" pull --ff-only -q origin "$want" >&2 2>/dev/null; then
       warn "$d is not on main/release or will not fast-forward — trying the next checkout" >&2
       continue
     fi
@@ -201,11 +320,20 @@ elif [ -e "$POLICY_DIR" ]; then
 else
   say "Cloning the policy repo to $POLICY_DIR"
   mkdir -p "$(dirname "$POLICY_DIR")"
-  gh repo clone "$ORG_REPO" "$POLICY_DIR" -- -q --branch "$(fleet_branch "https://github.com/$ORG_REPO.git")" \
-    || die "could not clone $ORG_REPO — your GitHub account needs access to eMobility-Innovations (ask Patryk Radek)"
+  if [ "${CCP_WORKSPACE:-}" = 1 ]; then
+    policy_url="https://github.com/$ORG_REPO.git"
+    git clone -q --branch "$(fleet_branch "$policy_url")" "$policy_url" "$POLICY_DIR" \
+      || die "could not clone $ORG_REPO — check the provisioner's read-only Git credentials"
+  else
+    gh repo clone "$ORG_REPO" "$POLICY_DIR" -- -q --branch "$(fleet_branch "https://github.com/$ORG_REPO.git")" \
+      || die "could not clone $ORG_REPO — your GitHub account needs access to eMobility-Innovations (ask your IT administrator)"
+  fi
 fi
 
 [ -x "$POLICY_DIR/bin/ccp-setup" ] || die "$POLICY_DIR/bin/ccp-setup missing — is the checkout current?"
+# The workspace setup installs the declaration's user packages after resolving
+# this control checkout. It does not install them again in the bootstrap.
+if [ "${CCP_WORKSPACE:-}" = 1 ]; then export CCP_POLICY_DIR="$POLICY_DIR"; fi
 exec "$POLICY_DIR/bin/ccp-setup"
 }
 

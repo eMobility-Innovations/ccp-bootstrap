@@ -2,8 +2,12 @@
 set -euo pipefail
 
 base_url=${FISZU_CONNECT_BASE_URL:-https://raw.githubusercontent.com/eMobility-Innovations/ccp-bootstrap/main}
-installer_command='curl -fsSL https://raw.githubusercontent.com/eMobility-Innovations/ccp-bootstrap/main/install-fiszu-connect.sh | bash'
-claude_install_command='curl -fsSL https://claude.ai/install.sh | bash'
+# shellcheck disable=SC2016  # Printed for the next terminal to expand.
+installer_command='(set -e; installer=$(mktemp); trap "rm -f -- \"$installer\"" EXIT; curl -fsSLo "$installer" https://raw.githubusercontent.com/eMobility-Innovations/ccp-bootstrap/main/install-fiszu-connect.sh; bash "$installer")'
+# Published alone to ccp-bootstrap: the shared helper is not on disk yet.
+claude_installer_url=https://claude.ai/install.sh
+claude_installer_sha256=2c5506d110560bf618bbe88f678f2c2a0047c86a9c6585fc84976120b1de0b44
+claude_install_next="Open a terminal, run: $installer_command; choose Yes when asked to install Claude Code."
 tmp_file=''
 trap 'if [[ -n "$tmp_file" ]]; then rm -f -- "$tmp_file"; fi' EXIT
 
@@ -12,6 +16,41 @@ fail() {
     printf 'Could not finish: %s\nNext: %s\n' "$message" "$next" >&2
     exit "$code"
 }
+
+install_claude() (
+    local installer served checksum
+    case "$claude_installer_sha256" in
+        ''|*[!0123456789abcdef]*)
+            printf '%s\n' 'Refusing missing or malformed Claude installer sha256.' >&2
+            return 1 ;;
+    esac
+    [[ ${#claude_installer_sha256} -eq 64 ]] || {
+        printf '%s\n' 'Refusing malformed Claude installer sha256: expected 64 lowercase hex characters.' >&2
+        return 1
+    }
+    installer=$(mktemp) || return 1
+    trap 'rm -f -- "$installer"' EXIT
+    trap 'exit 1' HUP INT TERM
+    if command -v sha256sum >/dev/null 2>&1; then
+        checksum=sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        checksum=shasum
+    else
+        printf '%s\n' 'Refusing Claude installer: neither sha256sum nor shasum is available.' >&2
+        return 1
+    fi
+    curl -fsSL "$claude_installer_url" -o "$installer" || return 1
+    if [[ $checksum == sha256sum ]]; then
+        served=$(sha256sum "$installer") || return 1
+    else
+        served=$(shasum -a 256 "$installer") || return 1
+    fi
+    [[ ${served%% *} == "$claude_installer_sha256" ]] || {
+        printf '%s\n' 'VENDOR BYTES CHANGED — refusing Claude installer.' >&2
+        return 1
+    }
+    bash "$installer"
+)
 
 summary() {
     printf '\nInstalled fiszu-connect at %s.\n' "$bin_dir/fiszu-connect"
@@ -140,25 +179,25 @@ if ! command -v claude >/dev/null 2>&1 && [[ ! -x "$bin_dir/claude" ]]; then
     answer=n
     if "$has_tty"; then
         printf '%s ' "Claude Code is not installed. Install it now with Anthropic's official installer? [Y/n]" >/dev/tty ||
-            fail 1 'the terminal could not be opened.' "Run: $claude_install_command; then run: fiszu-connect install"
+            fail 1 'the terminal could not be opened.' "$claude_install_next Then run: fiszu-connect install"
         IFS= read -r answer </dev/tty || answer=n
     fi
     case "$answer" in
         ''|[Yy]|[Yy][Ee][Ss])
             printf '%s\n' "Installing Claude Code with Anthropic's official installer ..."
-            if curl -fsSL https://claude.ai/install.sh | bash; then
+            if install_claude; then
                 export PATH="$bin_dir:$PATH"
             else
                 install_exit=$?
-                fail "$install_exit" 'Claude Code could not be installed.' "Run: $claude_install_command; then run: fiszu-connect install"
+                fail "$install_exit" 'Claude Code could not be installed.' "$claude_install_next Then run: fiszu-connect install"
             fi
             command -v claude >/dev/null 2>&1 ||
-                fail 1 'Claude Code is still missing after its installer finished.' "Run: $claude_install_command; then open a new terminal and run: fiszu-connect install"
+                fail 1 'Claude Code is still missing after its installer finished.' "$claude_install_next Then open a new terminal and run: fiszu-connect install"
             ;;
         *)
             printf '%s\n' '==> Step 5/5: leaving sign-in for a terminal ...'
             summary
-            printf 'Next: install Claude Code in a terminal:\n%s\nThen open a new terminal and run: fiszu-connect install\n' "$claude_install_command"
+            printf 'Next: %s\nThen open a new terminal and run: fiszu-connect install\n' "$claude_install_next"
             exit 0
             ;;
     esac

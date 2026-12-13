@@ -1,0 +1,4 @@
+darwin_amd64 0.21.0 https://github.com/fosrl/cli/releases/download/0.21.0/pangolin-cli_darwin_amd64 b6760ce3bd8c74ab6df7f5fe5c2640d1ed5eae76adeda942781b63574b5643da
+darwin_arm64 0.21.0 https://github.com/fosrl/cli/releases/download/0.21.0/pangolin-cli_darwin_arm64 4571763d32a5f77dd1878ebae0192ec6d6b663bb1cbee18179a19a282ab609b5
+linux_amd64 0.21.0 https://github.com/fosrl/cli/releases/download/0.21.0/pangolin-cli_linux_amd64 c34937dc21f6e447e1023b5e5f36fb2266c997c3866e979a7cead23b4a3736c6
+linux_arm64 0.21.0 https://github.com/fosrl/cli/releases/download/0.21.0/pangolin-cli_linux_arm64 4dc81fd11076593452d39c2ce77ad9ba4767115557a012da03aed7450bf23039

@@ -105,6 +105,9 @@ function Enable-Wsl {
 # CCP_* values ride in a file only this user can read, loaded and deleted by the resumed run.
 $ResumeTask = 'ccp-setup-resume'
 $ResumeEnv  = Join-Path $StateDir 'resume.env.json'
+# The task runs elevated with no prompt, so it runs a copy only Administrators/SYSTEM can write.
+$AdminDir   = Join-Path $env:ProgramData 'ccp-setup'
+$AdminSelf  = Join-Path $AdminDir 'setup.ps1'
 
 function Request-RebootAndResume {
     $vars = @{}
@@ -112,8 +115,12 @@ function Request-RebootAndResume {
     $vars | ConvertTo-Json | Set-Content -Path $ResumeEnv -Encoding UTF8
     & icacls.exe $ResumeEnv /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
     $user   = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    New-Item -ItemType Directory -Force -Path $AdminDir | Out-Null
+    & icacls.exe $AdminDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Die "Could not restrict $AdminDir to administrators." }
+    Copy-Item $Self $AdminSelf -Force
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$Self`""
+        -Argument "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$AdminSelf`""
     $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask -TaskName $ResumeTask -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
@@ -132,6 +139,7 @@ function Resume-FromReboot {
         Say 'Resumed after the restart.'
     }
     Unregister-ScheduledTask -TaskName $ResumeTask -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -Force $AdminSelf -ErrorAction SilentlyContinue
 }
 
 function Get-WslDistros {
@@ -149,6 +157,8 @@ function Get-LinuxUserName {
         $a = Read-Host "Linux user name [$suggest]"
         if ($a) { $suggest = $a.ToLower() }
     }
+    # It is pasted into a script run as root in WSL: a POSIX name only, nothing else.
+    if ($suggest -notmatch '^[a-z_][a-z0-9_-]{0,31}$') { Die "'$suggest' is not a valid Linux user name (a-z, 0-9, _ and -)." }
     return $suggest
 }
 
@@ -252,6 +262,9 @@ if ($env:CCP_SOURCE_TGZ) {
         ForEach-Object { "$($_.Name)='$($_.Value -replace "'", "'\''")'" }) -join ' '
 }
 # CCP_SOURCE_DIR: run the setup.sh inside that checkout instead of fetching the published one.
+# A FIXED path, not mktemp: wsl.exe runs this through an outer shell that expands every `$` before
+# bash -lc sees it, so `f=$(mktemp) ... $f` reached cp empty (release-e2e FAILED twice, 2026-12-11).
+# The distro was just imported and has one user, so nobody can pre-plant this path.
 $fetch = if ($env:CCP_SOURCE_DIR) { "cp '$($env:CCP_SOURCE_DIR)/bootstrap/setup.sh' /tmp/ccp-setup.sh" }
          else { "curl -fsSL '$SetupShUrl' -o /tmp/ccp-setup.sh" }
 & wsl.exe -d $Distro -u $LinuxUser --cd '~' -- bash -lc "export $envPass CCP_FROM_WINDOWS=1; $fetch && bash /tmp/ccp-setup.sh"

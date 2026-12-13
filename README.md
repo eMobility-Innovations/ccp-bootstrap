@@ -18,6 +18,12 @@ Run as your normal user, not as root or Administrator:
 
 ## Single tools
 
+Workspace client only:
+
+```bash
+(set -e; installer=$(mktemp); trap "rm -f -- \"$installer\"" EXIT; curl -fsSLo "$installer" https://raw.githubusercontent.com/eMobility-Innovations/ccp-bootstrap/main/install-ccp.sh; bash "$installer")
+```
+
 Company data connectors for Claude Code (`fiszu-connect`):
 
 ```bash
